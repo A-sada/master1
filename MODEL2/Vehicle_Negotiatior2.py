@@ -16,9 +16,11 @@ import copy
   """  
 import random
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Sequence
 
 from utils.nego_log import open_csv_logger
+from negotiation.offer import Offer
+from negotiation.bundle_ops import simulate_swap
 from vrptw.feasibility import feasible_both_sides, format_feasibility_entry
 
 # VehicleNegotiatorクラスの定義（NegMASのSAONegotiatorの代わりに基本的なPythonクラスを使用）
@@ -84,31 +86,70 @@ class VehicleNegotiator(SAONegotiator):
     
     def respond(self, state: SAOState, offer: Outcome, source: str):
         self._sync_negotiation_step(state)
+        offer_obj = self._ensure_offer(offer)
         self._log_negotiation_event(
             offer_type="respond_enter",
             decision=None,
             proposer=self.negotiation_partner_id,
             responder=self.vehicle_id,
-            offer=offer,
+            offer=offer_obj,
         )
-        if offer is None:
+        if offer_obj is None:
             return self._finalize_response(
-                offer,
+                None,
                 ResponseType.REJECT_OFFER,
                 feasible=False,
                 reject_reason="unknown",
                 feasibility_reason="unknown",
             )
         if not self.initial_offer_received:
-            self.initial_offer_received = offer  # 初回の提案を保存
+            self.initial_offer_received = {"taskA": offer_obj.taskA, "taskB": offer_obj.taskB}
 
-        delta_cost_self = self._estimate_self_cost_change(offer)
-        delta_slack_self = self._estimate_slack_change(offer)
-        delta_cost_other = self._estimate_partner_delta_cost(offer)
-        delta_total = None if delta_cost_other is None else delta_cost_self + delta_cost_other
+        partner = getattr(self, "partner_negotiator", None)
+        if partner is None:
+            return self._finalize_response(
+                offer_obj,
+                ResponseType.REJECT_OFFER,
+                feasible=False,
+                reject_reason="unknown",
+                feasibility_reason="unknown",
+            )
+
+        depot_self = self._get_depot_task()
+        depot_partner = partner._get_depot_task() if hasattr(partner, "_get_depot_task") else depot_self
+
+        simulated_self, simulated_partner, sim_reason = simulate_swap(
+            list(self.tasks),
+            list(getattr(partner, "tasks", [])),
+            offer_obj,
+            euclidean_distance,
+            depot_self,
+            depot_partner,
+        )
+
+        if sim_reason != "ok" or simulated_self is None or simulated_partner is None:
+            return self._finalize_response(
+                offer_obj,
+                ResponseType.REJECT_OFFER,
+                feasible=False,
+                reject_reason=sim_reason,
+                feasibility_reason=sim_reason,
+            )
+
+        self_distance_before, self_slack_before = self._compute_route_metrics(list(self.tasks), depot_self)
+        self_distance_after, self_slack_after = self._compute_route_metrics(simulated_self, depot_self)
+
+        partner_tasks = list(getattr(partner, "tasks", []))
+        partner_distance_before, partner_slack_before = self._compute_route_metrics(partner_tasks, depot_partner)
+        partner_distance_after, partner_slack_after = self._compute_route_metrics(simulated_partner, depot_partner)
+
+        delta_cost_self = self_distance_after - self_distance_before
+        delta_slack_self = self_slack_after - self_slack_before
+        delta_cost_other = partner_distance_after - partner_distance_before
+        delta_total = delta_cost_self + delta_cost_other
 
         return self._attempt_accept(
-            offer,
+            offer_obj,
             delta_cost=delta_cost_self,
             delta_slack=delta_slack_self,
             delta_cost_other=delta_cost_other,
@@ -275,19 +316,19 @@ class VehicleNegotiator(SAONegotiator):
                 best_index = idx
         return best_index, best_delta if best_delta is not None else 0.0
 
-    def _check_offer_feasibility(self, offer: dict[str, Task | None]) -> tuple[bool, Optional[str], Optional[str]]:
+    def _check_offer_feasibility(self, offer: Offer) -> tuple[bool, Optional[str], Optional[str]]:
         partner = getattr(self, "partner_negotiator", None)
         if partner is None:
             return True, None, None
 
-        task_a = offer.get("taskA")
-        task_b = offer.get("taskB")
+        task_a = offer.taskA
+        task_b = offer.taskB
 
-        remove_from_self = [task_a] if task_a is not None else []
-        add_to_self = [task_b] if task_b is not None else []
+        remove_from_self = [task for task in offer.bundle_A if task is not None]
+        add_to_self = [task for task in offer.bundle_B if task is not None]
 
-        remove_from_partner = [task_b] if task_b is not None else []
-        add_to_partner = [task_a] if task_a is not None else []
+        remove_from_partner = [task for task in offer.bundle_B if task is not None]
+        add_to_partner = [task for task in offer.bundle_A if task is not None]
 
         depot_self = self._get_depot_task()
         depot_partner = partner._get_depot_task() if hasattr(partner, "_get_depot_task") else depot_self
@@ -311,7 +352,7 @@ class VehicleNegotiator(SAONegotiator):
 
     def _attempt_accept(
         self,
-        offer: dict[str, Task | None],
+        offer: Offer,
         *,
         delta_cost=None,
         delta_slack=None,
@@ -328,9 +369,9 @@ class VehicleNegotiator(SAONegotiator):
         tau_total = self._lin_threshold(current_step, board_max, -0.5, 0.0)
         slack_threshold = self._lin_threshold(current_step, board_max, 0.0, 5.0)
 
-        self_delta = delta_cost if delta_cost is not None else self._estimate_self_cost_change(offer)
-        slack_delta = delta_slack if delta_slack is not None else self._estimate_slack_change(offer)
-        other_delta = delta_cost_other if delta_cost_other is not None else self._estimate_partner_delta_cost(offer)
+        self_delta = delta_cost if delta_cost is not None else self._estimate_self_cost_change({"taskA": offer.taskA, "taskB": offer.taskB})
+        slack_delta = delta_slack if delta_slack is not None else self._estimate_slack_change({"taskA": offer.taskA, "taskB": offer.taskB})
+        other_delta = delta_cost_other if delta_cost_other is not None else self._estimate_partner_delta_cost({"taskA": offer.taskA, "taskB": offer.taskB})
         total_delta = delta_total if delta_total is not None else (None if other_delta is None else self_delta + other_delta)
 
         if not ok:
@@ -376,6 +417,44 @@ class VehicleNegotiator(SAONegotiator):
     def _format_feasibility_state(self, feasible_flag, reason):
         return format_feasibility_entry(feasible_flag, reason)
 
+    def _ensure_offer(self, offer) -> Optional[Offer]:
+        if offer is None:
+            return None
+        if isinstance(offer, Offer):
+            return offer
+        if isinstance(offer, dict):
+            task_a = offer.get("taskA")
+            task_b = offer.get("taskB")
+            bundle_a = (task_a,) if task_a is not None else tuple()
+            bundle_b = (task_b,) if task_b is not None else tuple()
+            meta = {k: v for k, v in offer.items() if k not in ("taskA", "taskB")}
+            return Offer(bundle_a, bundle_b, meta=meta)
+        raise TypeError(f"Unsupported offer type: {type(offer)}")
+
+    def _bundle_to_label(self, bundle) -> Optional[str]:
+        if bundle is None:
+            return None
+        ids = [self._task_to_label(task) for task in bundle]
+        return f"[{','.join(ids)}]" if ids else "[]"
+
+    def _compute_route_metrics(self, tasks: Sequence[Task], depot: Task) -> tuple[float, float]:
+        distance = 0.0
+        slack = 0.0
+        prev = depot
+        current_time = 0.0
+        for task in tasks:
+            travel = euclidean_distance(prev, task)
+            distance += travel
+            arrival = current_time + travel
+            ready = getattr(task, "ready_time", 0.0)
+            due = getattr(task, "due_date", float("inf"))
+            start = max(arrival, ready)
+            slack += max(0.0, due - start)
+            current_time = start + getattr(task, "service_time", 0.0)
+            prev = task
+        distance += euclidean_distance(prev, depot)
+        return distance, slack
+
     def _task_to_label(self, task):
         if isinstance(task, Task):
             return task.id
@@ -403,7 +482,12 @@ class VehicleNegotiator(SAONegotiator):
         contract_applied=None,
     ) -> None:
         try:
-            bundle = offer or {}
+            offer_obj = None
+            if isinstance(offer, Offer):
+                offer_obj = offer
+            elif isinstance(offer, dict):
+                offer_obj = self._ensure_offer(offer)
+            bundle = offer_obj if offer_obj else {}
             with open_csv_logger("logs/negotiation.csv") as writer:
                 writer.writerow(
                     {
@@ -412,8 +496,8 @@ class VehicleNegotiator(SAONegotiator):
                         "proposer": proposer,
                         "responder": responder,
                         "offer_type": offer_type,
-                        "bundle_A": self._task_to_label(bundle.get("taskA")) if isinstance(bundle, dict) else None,
-                        "bundle_B": self._task_to_label(bundle.get("taskB")) if isinstance(bundle, dict) else None,
+                        "bundle_A": self._bundle_to_label(bundle.bundle_A) if isinstance(bundle, Offer) else None,
+                        "bundle_B": self._bundle_to_label(bundle.bundle_B) if isinstance(bundle, Offer) else None,
                         "delta_cost_self": delta_cost_self,
                         "delta_cost_other_est": delta_cost_other_est,
                         "delta_total": delta_total,

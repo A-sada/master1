@@ -11,6 +11,7 @@ import math
 from balletin_are_search import most_stayed_area_dynamic,update_stay_areas
 import random
 from Vehicle_Negotiatior import VehicleNegotiator
+from negotiation.offer import Offer
 class Vehicle_BASE:
     def __init__(self, id, max_weight,dep_x, dep_y):
         super().__init__()

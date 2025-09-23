@@ -17,6 +17,8 @@ import time
 from balletin_are_search import create_time_zones
 from fun_for_test import route_check,check_arriva_list
 from VRPTW_functions import *
+from negotiation.offer import Offer
+from negotiation.bundle_ops import apply_swap_atomic
 from initialsolution import *
 from rl_route_planner import build_default_planner
 from utils.nego_log import open_csv_logger
@@ -309,92 +311,46 @@ for negotiate_steps in range(MMM):
     sorted_signed = sorted(signed, key=lambda x: x.cost)
     signed = []
     signed = [x.agre for x in sorted_signed]    
-    count = 0
-    #print(f"署名リストの長さ：{len(signed)}")
+    def _bundle_ids(tasks):
+        return "[" + ",".join(str(getattr(t, "id", t)) for t in tasks) + "]" if tasks else "[]"
+
     start = time.time()
     for sig in signed:
         AgentA = sig.vehicleA
         AgentB = sig.vehicleB
         taskA = sig.taskA
         taskB = sig.taskB
-        routeA =[]
-        routeB =[]
-        if AgentA.exchange_flag == 0 and AgentB.exchange_flag == 0:
-            for task in AgentA.tasks:
-                routeA.append(task)
-            for task in AgentB.tasks:
-                routeB.append(task)
-            A_weiht = AgentA.current_weight
-            B_weiht = AgentB.current_weight
 
-            feasibility_ok, reason_a, reason_b = feasible_both_sides(
-                routeA,
-                routeB,
-                remove_from_a=[taskA] if taskA else [],
-                add_to_a=[taskB] if taskB else [],
-                remove_from_b=[taskB] if taskB else [],
-                add_to_b=[taskA] if taskA else [],
-                capacity_a=AgentA.max_weight,
-                capacity_b=AgentB.max_weight,
-                current_load_a=AgentA.current_weight,
-                current_load_b=AgentB.current_weight,
-                depot_a=Task(0, AgentA.dep_x, AgentA.dep_y, 0, 0, 0, 0),
-                depot_b=Task(0, AgentB.dep_x, AgentB.dep_y, 0, 0, 0, 0),
-                travel_time_fn=euclidean_distance,
+        if AgentA.exchange_flag == 0 and AgentB.exchange_flag == 0:
+            offer_obj = Offer(
+                bundle_A=tuple(filter(None, (taskA,))),
+                bundle_B=tuple(filter(None, (taskB,))),
+                meta={"negotiation_id": getattr(sig, "negotiation_id", None)},
+            )
+            depot_a = Task(0, AgentA.dep_x, AgentA.dep_y, 0, 0, 0, 0)
+            depot_b = Task(0, AgentB.dep_x, AgentB.dep_y, 0, 0, 0, 0)
+
+            exchange_successful, apply_reason = apply_swap_atomic(
+                AgentA,
+                AgentB,
+                offer_obj,
+                euclidean_distance,
+                depot_a,
+                depot_b,
             )
 
-            remove_a_ok = False
-            remove_b_ok = False
-            add_a_ok = False
-            add_b_ok = False
-            exchange_successful = False
-            reject_reason = reason_a or reason_b
+            reject_reason = None if exchange_successful else (apply_reason or "contract_apply_failed")
 
-            if feasibility_ok:
-                if taskB is None:
-                    remove_a_ok = AgentA.pop(taskA)
-                    if remove_a_ok:
-                        add_b_ok = AgentB.add(taskA)
-                    exchange_successful = remove_a_ok and add_b_ok
-                else:
-                    remove_a_ok = AgentA.pop(taskA)
-                    if remove_a_ok:
-                        remove_b_ok = AgentB.pop(taskB)
-                    if remove_a_ok and remove_b_ok:
-                        add_a_ok = AgentA.add(taskB)
-                        if add_a_ok:
-                            add_b_ok = AgentB.add(taskA)
-                    exchange_successful = remove_a_ok and remove_b_ok and add_a_ok and add_b_ok
-
-            if not exchange_successful:
-                AgentA.tasks = []
-                AgentB.tasks = []
-                AgentA.tasks = routeA
-                AgentB.tasks = routeB
-                AgentA.current_weight = A_weiht
-                AgentB.current_weight = B_weiht
-                if reject_reason is None:
-                    reject_reason = determine_contract_failure_reason(
-                        taskA,
-                        taskB,
-                        remove_a_ok,
-                        remove_b_ok,
-                        add_a_ok,
-                        add_b_ok,
-                        AgentA,
-                        AgentB,
-                    )
-            else:
+            if exchange_successful:
                 AgentA.exchange_flag = 1
                 AgentB.exchange_flag = 1
                 with open(exchange_log_path, 'a') as exchange_log_file:
-                    action = "transfer" if taskB is None else "swap"
-                    log_taskA = taskA.id if taskA else "None"
-                    log_taskB = taskB.id if taskB else "None"
+                    action = "transfer" if not offer_obj.bundle_B else "swap"
+                    log_bundle_A = _bundle_ids(offer_obj.bundle_A)
+                    log_bundle_B = _bundle_ids(offer_obj.bundle_B)
                     exchange_log_file.write(
-                        f"{datetime.now().isoformat()},{negotiate_steps + 1},{AgentA.id},{AgentB.id},{action},{log_taskA},{log_taskB},{AgentA.current_weight},{AgentB.current_weight}\n"
+                        f"{datetime.now().isoformat()},{negotiate_steps + 1},{AgentA.id},{AgentB.id},{action},{log_bundle_A},{log_bundle_B},{AgentA.current_weight},{AgentB.current_weight}\n"
                     )
-                count += 1
 
             try:
                 with open_csv_logger("logs/negotiation.csv") as writer:
@@ -405,8 +361,8 @@ for negotiate_steps in range(MMM):
                             "proposer": AgentA.id,
                             "responder": AgentB.id,
                             "offer_type": "contract",
-                            "bundle_A": taskA.id if taskA else None,
-                            "bundle_B": taskB.id if taskB else None,
+                            "bundle_A": _bundle_ids(offer_obj.bundle_A),
+                            "bundle_B": _bundle_ids(offer_obj.bundle_B),
                             "delta_cost_self": None,
                             "delta_cost_other_est": None,
                             "delta_total": None,

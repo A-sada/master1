@@ -2,6 +2,7 @@ from Strategy_Vehicle_ver1 import Vehicle
 from negmas import SAOMechanism
 from negmas.utilities import UtilityFunction
 from negmas.outcomes import Outcome
+from negotiation.offer import Offer
 
 def Nego1(vehicleA,vehicleB,NegA,NegB):
     ListA = []
@@ -15,4 +16,3 @@ def Nego1(vehicleA,vehicleB,NegA,NegB):
     mechanism.add(NegB)
     result = mechanism.run()
     return result
-

@@ -11,6 +11,8 @@ LOG_FIELDS = [
     "offer_type",
     "bundle_A",
     "bundle_B",
+    "bundle_A_ids",
+    "bundle_B_ids",
     "delta_cost_self",
     "delta_cost_other_est",
     "delta_total",
@@ -20,6 +22,8 @@ LOG_FIELDS = [
     "reject_reason",
     "feasible_at_contract",
     "contract_applied",
+    "accept_prob",
+    "sim_reason",
     "timestamp",
 ]
 
