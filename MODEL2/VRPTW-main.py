@@ -257,6 +257,10 @@ for negotiate_steps in range(MMM):
             taskB = agreement['taskB']if 'taskB' in agreement else None
             agreement_obj = Agree(neg.vehicleA,neg.vehicleB,taskA,taskB)
             agreement_obj.negotiation_id = neg.id
+            agreement_obj.negotiation_round = max(
+                getattr(negA, "n_steps", 0),
+                getattr(negB, "n_steps", 0),
+            )
             agreements.append(agreement_obj)
         neg.vehicleA.end_negotiation()
     # print(f"合意リストの長さ：{len(agreements)}")
@@ -375,7 +379,7 @@ for negotiate_steps in range(MMM):
                     writer.writerow(
                         {
                             "episode": negotiate_steps + 1,
-                            "round": getattr(sig, "negotiation_id", None),
+                            "round": getattr(sig, "negotiation_round", None),
                             "proposer": AgentA.id,
                             "responder": AgentB.id,
                             "offer_type": "contract",

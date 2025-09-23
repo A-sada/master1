@@ -37,6 +37,7 @@ class VehicleNegotiator(SAONegotiator):
         #self.add_capabilities(dict(propose_for_self=True))
 
     def propose(self,state):
+        self._sync_negotiation_step(state)
         self._log_negotiation_event(
             offer_type="propose_enter",
             decision=None,
@@ -45,7 +46,6 @@ class VehicleNegotiator(SAONegotiator):
             offer=None,
         )
         # 提案のロジックを実装
-        self.n_steps += 1
         task_a = None
         if self.is_vehicle_a:
             # 車両Aの場合、taskAの提案のみ行う
@@ -79,6 +79,7 @@ class VehicleNegotiator(SAONegotiator):
         return offer
     
     def respond(self, state: SAOState, offer: Outcome, source: str):
+        self._sync_negotiation_step(state)
         self._log_negotiation_event(
             offer_type="respond_enter",
             decision=None,
@@ -201,6 +202,39 @@ class VehicleNegotiator(SAONegotiator):
             if i[0] not in remove_list:
                 rt_list.append(i[0])
         self.remove_list = rt_list
+
+    def _sync_negotiation_step(self, state):
+        current_round = None
+        try:
+            if state is not None:
+                raw_step = getattr(state, "step", None)
+                if raw_step is not None:
+                    current_round = int(raw_step) + 1
+        except Exception:
+            current_round = None
+
+        if current_round is None and self.bulletin_board is not None:
+            board_step = getattr(self.bulletin_board, "n_steps", None)
+            try:
+                if board_step is not None:
+                    board_value = int(board_step)
+                    if board_value >= 1 and (self.n_steps <= 0 or board_value > self.n_steps):
+                        current_round = board_value
+            except Exception:
+                current_round = None
+
+        if current_round is None:
+            current_round = self.n_steps + 1 if self.n_steps >= 0 else 1
+
+        self.n_steps = current_round
+
+        if self.bulletin_board is not None:
+            try:
+                self.bulletin_board.n_steps = self.n_steps
+            except Exception:
+                pass
+
+        return self.n_steps
 
     def _task_to_label(self, task):
         if isinstance(task, Task):

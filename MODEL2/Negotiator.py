@@ -9,11 +9,10 @@ def Nego1(vehicleA,vehicleB,NegA,NegB):
 
     mechanism = SAOMechanism(
         outcomes=outcomes,
-        n_steps=10
+        n_steps=40
     )
     mechanism.add(NegA)
     mechanism.add(NegB)
     result = mechanism.run()
     return result
-
 
