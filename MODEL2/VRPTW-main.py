@@ -351,7 +351,6 @@ cars_id = {}
 for vehicle in vehicles:
     cars_id[vehicle.id] = vehicle
 
-count =0
 # 結果を表示（テスト用）
 i=0
 filename = os.path.join(directory_name, f"Step-0.txt") 
@@ -381,6 +380,7 @@ with open(filename, 'w') as f:
     f.write(f"steps {0} CVN {log_CVN[0]} CRT {log_CRT[i]} n_neg {log_nego[0]}.\n")
 MMM = int(N/2 + 1)
 for negotiate_steps in range(MMM):
+    negotiations_this_step = 0
     start = time.time()
     for car in vehicles:
         car.first_step()
@@ -646,7 +646,7 @@ for negotiate_steps in range(MMM):
             # ファイル名を生成
             f.write(f"Vehicle {vehicle.id} has tasks {task_ids} with total weight {vehicle.current_weight}.\n")
             if len(task_ids) == 1:
-                count += 1
+                negotiations_this_step += 1
         f.write(f"CVN {len(vehicles)} CRT {sum_travel_time(vehicles)}\n")
     filename = os.path.join(directory_name, f"TimeBoard-{negotiate_steps}.txt")
     bulletin_board.time_board.to_csv(filename,sep='\t',index = False)
@@ -655,7 +655,7 @@ for negotiate_steps in range(MMM):
     plot_vehicle_routes(vehicles,directory_name,negotiate_steps)
     log_CVN.append(len(vehicles))
     log_CRT.append(sum_travel_time(vehicles))
-    log_nego.append(count)
+    log_nego.append(negotiations_this_step)
     filename = os.path.join(directory_name, "1log_main.txt")
     with open(filename, 'a') as f:
         # for i in range(len(log_nego)):

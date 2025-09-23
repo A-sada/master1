@@ -1,0 +1,32 @@
+Vehicle 0 has tasks [5] with total weight 26.
+Vehicle 1 has tasks [45, 88, 84] with total weight 32.
+Vehicle 2 has tasks [72, 79, 20] with total weight 57.
+Vehicle 3 has tasks [63, 11, 8] with total weight 31.
+Vehicle 4 has tasks [21, 40, 57, 26] with total weight 44.
+Vehicle 5 has tasks [33, 12, 87, 37, 13, 100] with total weight 104.
+Vehicle 6 has tasks [29, 51, 66, 32, 70] with total weight 72.
+Vehicle 7 has tasks [36, 64, 90, 10, 1, 77] with total weight 57.
+Vehicle 8 has tasks [92, 69, 53, 24, 25] with total weight 31.
+Vehicle 9 has tasks [59, 83, 44, 86] with total weight 92.
+Vehicle 10 has tasks [28, 67] with total weight 41.
+Vehicle 11 has tasks [14, 81] with total weight 46.
+Vehicle 12 has tasks [31, 22, 60] with total weight 48.
+Vehicle 13 has tasks [98, 41, 96, 48] with total weight 62.
+Vehicle 14 has tasks [65, 71, 9, 50, 68, 89, 58] with total weight 133.
+Vehicle 15 has tasks [52, 99] with total weight 18.
+Vehicle 16 has tasks [30, 49, 17] with total weight 53.
+Vehicle 17 has tasks [27, 16, 85] with total weight 76.
+Vehicle 18 has tasks [62, 94, 43] with total weight 53.
+Vehicle 19 has tasks [95, 76, 78, 34, 35] with total weight 58.
+Vehicle 20 has tasks [39, 75, 73, 56, 74] with total weight 72.
+Vehicle 21 has tasks [47, 18] with total weight 39.
+Vehicle 22 has tasks [7, 54, 4, 80] with total weight 48.
+Vehicle 23 has tasks [15] with total weight 8.
+Vehicle 24 has tasks [2, 38] with total weight 23.
+Vehicle 25 has tasks [19] with total weight 17.
+Vehicle 26 has tasks [42, 23] with total weight 34.
+Vehicle 27 has tasks [61, 46, 91] with total weight 15.
+Vehicle 28 has tasks [82, 6, 97, 93] with total weight 53.
+Vehicle 29 has tasks [3] with total weight 13.
+Vehicle 30 has tasks [55] with total weight 2.
+CVN 31 CRT 2953
