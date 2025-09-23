@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import os
 import random
 from collections import deque
 from dataclasses import dataclass
@@ -402,8 +403,17 @@ else:
             raise ImportError("PyTorch is required for DQNRoutePlanner. Install torch to enable RL routing.")
 
 
-def build_default_planner(max_tasks: int) -> Tuple[VRPTWRoutingEnv, DQNRoutePlanner]:
+def build_default_planner(
+    max_tasks: int,
+    checkpoint_path: Optional[str] = None,
+    load_if_exists: bool = True,
+) -> Tuple[VRPTWRoutingEnv, DQNRoutePlanner]:
     config = PlannerConfig(max_tasks=max_tasks)
     env = VRPTWRoutingEnv(config)
     planner = DQNRoutePlanner(env, config)
+    if checkpoint_path and load_if_exists and os.path.isfile(checkpoint_path):
+        try:
+            planner.load(checkpoint_path)
+        except Exception:
+            pass
     return env, planner

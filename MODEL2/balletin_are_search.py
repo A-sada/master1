@@ -154,9 +154,19 @@ def most_stayed_area_dynamic(tasks, X, T, zones, n, dep_x, dep_y):
 
 # DataFrameを逐次更新する関数を追加
 def update_stay_areas(df, car_id, new_data):
-    for zone, area in new_data.items():
-        df = df.loc[df['id'] == car_id]
-        df.loc[:, zone] = area
+    mask = df['id'] == car_id
+    if not mask.any():
+        new_row = {'id': car_id}
+        for zone, area in new_data.items():
+            if zone not in df.columns:
+                df[zone] = pd.NA
+            new_row[zone] = area
+        df.loc[len(df)] = new_row
+    else:
+        for zone, area in new_data.items():
+            if zone not in df.columns:
+                df[zone] = pd.NA
+            df.loc[mask, zone] = area
     return df
 
 

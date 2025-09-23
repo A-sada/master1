@@ -39,6 +39,8 @@ def find_time_zone(t, zones):
 import pandas as pd
 
 def find_neighboring_areas(area):
+    if not isinstance(area, str) or not area:
+        return []
     alphabet_part = area[0]  # 最初の文字（アルファベット）
     number_part = int(area[1:])  # 2文字目以降（数字）
     # アルファベットの前後の値を決定
@@ -56,11 +58,15 @@ def find_neighboring_areas(area):
     return neighboring_areas
 
 def find_vehicles_in_neighboring_areas(time_zone, area, df):
+    if time_zone not in df.columns:
+        return []
     neighbor_areas = find_neighboring_areas(area)
+    if not neighbor_areas:
+        return []
     vehicles = []
+    column = df[time_zone]
     for neighbor_area in neighbor_areas:
-        # DataFrameの該当する時間帯の列で隣接エリアを検索し、該当する車両IDをリストに追加
-        vehicles_in_area = df[df[time_zone] == neighbor_area]['id'].tolist()
+        vehicles_in_area = df.loc[column == neighbor_area, 'id'].tolist()
         vehicles.extend(vehicles_in_area)
     return vehicles
 

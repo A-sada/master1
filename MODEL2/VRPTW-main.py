@@ -6,6 +6,7 @@ import math
 import pandas as pd
 import copy
 import time
+import os
 from balletin_are_search import create_time_zones
 from fun_for_test import route_check,check_arriva_list
 from VRPTW_functions import *
@@ -14,6 +15,8 @@ from rl_route_planner import build_default_planner
 
 ENABLE_RL_ROUTING = True
 RL_TRAINING_EPISODES = 200
+RL_MODEL_DIR = os.path.join("MODEL2", "trained_models")
+RL_MODEL_PATH = os.path.join(RL_MODEL_DIR, "dqn_route_planner.pt")
 # from initial_ver2 import *
 # from initial_ver2 import *
 run_num = 0
@@ -43,7 +46,6 @@ stay_areas_bb = pd.DataFrame({
 })
 
 # taskのリスト化
-import os
 # ディレクトリの名前を指定
 base_directory_name = "output_files"
 
@@ -90,12 +92,23 @@ if ENABLE_RL_ROUTING and vehicles:
     try:
         max_route_tasks = max(len(vehicle.tasks) for vehicle in vehicles)
         if max_route_tasks > 1:
-            env, route_planner = build_default_planner(max_route_tasks)
+            os.makedirs(RL_MODEL_DIR, exist_ok=True)
+            env, route_planner = build_default_planner(
+                max_route_tasks,
+                checkpoint_path=RL_MODEL_PATH,
+            )
             training_population = [vehicle for vehicle in vehicles if len(vehicle.tasks) > 1]
             if training_population:
                 for _ in range(RL_TRAINING_EPISODES):
-                    vehicle = random.choice(training_population)
-                    route_planner.train_episode(list(vehicle.tasks), vehicle.max_weight, dep_x, dep_y)
+                    random.shuffle(training_population)
+                    for vehicle in training_population:
+                        route_planner.train_episode(
+                            list(vehicle.tasks),
+                            vehicle.max_weight,
+                            vehicle.dep_x,
+                            vehicle.dep_y,
+                        )
+                route_planner.save(RL_MODEL_PATH)
             for vehicle in vehicles:
                 vehicle.set_route_planner(route_planner)
     except ImportError as exc:
