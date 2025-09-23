@@ -6,9 +6,8 @@ from negmas.preferences.preferences import Preferences
 from negmas.sao import SAOState
 from negmas.sao.common import ResponseType
 from negmas.situated import Agent
-from VRPTW_functions import euclidean_distance
+from VRPTW_functions import euclidean_distance, calculate_cost_saving, calculate_differ_slack
 from classes import Task
-from VRPTW_functions import calculate_cost_saving
 from datetime import datetime
 import copy
 from utils.nego_log import open_csv_logger
@@ -131,95 +130,21 @@ class VehicleNegotiator(SAONegotiator):
                 reject_reason="unknown",
                 feasibility_reason="unknown",
             )
-        cost_border = 1 * (self.bulletin_board.max_steps - self.bulletin_board.n_steps) / self.bulletin_board.max_steps + 1
-        # 応答のロジックを実装
         if not self.initial_offer_received:
             self.initial_offer_received = offer  # 初回の提案を保存
-        # その後の応答ロジックをここに実装
-        if self.is_vehicle_a:
-            task_b = offer["taskB"]
-            if len(self.tasks) < 3:
-                cost = calculate_cost_saving(self.arrival_time_list,offer["taskA"],offer["taskB"],self.tasks,self.bulletin_board)
-                if task_b == None:
-                    return self._attempt_accept(offer, delta_cost=cost)
-                elif self.current_weight + task_b.weight > self.max_weight:
-                    return self._finalize_response(
-                        offer,
-                        ResponseType.REJECT_OFFER,
-                        delta_cost=cost,
-                        feasible=False,
-                        reject_reason="capacity",
-                        feasibility_reason="capacity",
-                    )
-                elif cost < 0:
-                    return self._attempt_accept(offer, delta_cost=cost)
-                else:
-                    return self._finalize_response(
-                        offer,
-                        ResponseType.REJECT_OFFER,
-                        delta_cost=cost,
-                        feasible=True,
-                        reject_reason="threshold",
-                    )
-            else:
-                cost = calculate_cost_saving(self.arrival_time_list,offer["taskA"],offer["taskB"],self.tasks,self.bulletin_board)
-                if task_b == None:
-                    return self._attempt_accept(offer, delta_cost=cost)
-                if task_b != None:
-                    if self.current_weight + task_b.weight > self.max_weight:
-                        return self._finalize_response(
-                            offer,
-                            ResponseType.REJECT_OFFER,
-                            delta_cost=cost,
-                            feasible=False,
-                            reject_reason="capacity",
-                            feasibility_reason="capacity",
-                        )
-                if cost < cost_border:
-                    return self._attempt_accept(offer, delta_cost=cost)
-                else:
-                    return self._finalize_response(
-                        offer,
-                        ResponseType.REJECT_OFFER,
-                        delta_cost=cost,
-                        feasible=True,
-                        reject_reason="threshold",
-                    )
 
-            if task_b != None:
-                cost = calculate_cost_saving(self.arrival_time_list,offer["taskA"],offer["taskB"],self.tasks,self.bulletin_board) 
-                #print(cost)
-                if self.check_task(task_b) == True:
-                    if cost < 0:
-                        return self._attempt_accept(offer, delta_cost=cost)
-                    else:
-                        return self._finalize_response(
-                            offer,
-                            ResponseType.REJECT_OFFER,
-                            delta_cost=cost,
-                            feasible=True,
-                            reject_reason="threshold",
-                        )
-                else:
-                    return self._finalize_response(
-                        offer,
-                        ResponseType.REJECT_OFFER,
-                        delta_cost=cost,
-                        feasible=False,
-                        reject_reason="insertion_fail",
-                        feasibility_reason="insertion_fail",
-                    )
-            else:
-                return self._attempt_accept(offer)
-        else:
-            #print("B")
-            return self._finalize_response(
-                offer,
-                ResponseType.REJECT_OFFER,
-                feasible=False,
-                reject_reason="unknown",
-                feasibility_reason="unknown",
-            )
+        delta_cost_self = self._estimate_self_cost_change(offer)
+        delta_slack_self = self._estimate_slack_change(offer)
+        delta_cost_other = self._estimate_partner_delta_cost(offer)
+        delta_total = None if delta_cost_other is None else delta_cost_self + delta_cost_other
+
+        return self._attempt_accept(
+            offer,
+            delta_cost=delta_cost_self,
+            delta_slack=delta_slack_self,
+            delta_cost_other=delta_cost_other,
+            delta_total=delta_total,
+        )
     
     def make_remove_list(self,taskA):
         remove_list = []
@@ -336,6 +261,101 @@ class VehicleNegotiator(SAONegotiator):
             return Task(0, self.bulletin_board.dep_x, self.bulletin_board.dep_y, 0, 0, 0, 0)
         return Task(0, 0, 0, 0, 0, 0, 0)
 
+    def _lin_threshold(self, current_step: int, max_steps: int, hi: float, lo: float) -> float:
+        if max_steps is None or max_steps <= 1:
+            return lo
+        current = max(1, min(max_steps, current_step))
+        ratio = (current - 1) / (max_steps - 1)
+        return hi + (lo - hi) * ratio
+
+    def _estimate_self_cost_change(self, offer: dict[str, Task | None]) -> float:
+        task_a = offer.get("taskA")
+        task_b = offer.get("taskB")
+        try:
+            return calculate_cost_saving(self.arrival_time_list, task_a, task_b, self.tasks, self.bulletin_board)
+        except Exception:
+            return 0.0
+
+    def _estimate_slack_change(self, offer: dict[str, Task | None]) -> float:
+        task_a = offer.get("taskA")
+        task_b = offer.get("taskB")
+        try:
+            return calculate_differ_slack(self.arrival_time_list, task_a, task_b, self.tasks, self.bulletin_board)
+        except Exception:
+            return 0.0
+
+    def _estimate_partner_delta_cost(self, offer: dict[str, Task | None]) -> Optional[float]:
+        partner = getattr(self, "partner_negotiator", None)
+        if partner is None:
+            return None
+
+        board = getattr(partner, "bulletin_board", None) or self.bulletin_board
+        if board is None:
+            return None
+
+        dep_x = getattr(board, "dep_x", 0)
+        dep_y = getattr(board, "dep_y", 0)
+
+        route = list(getattr(partner, "tasks", []))
+        remove_tasks = [offer.get("taskB")] if offer.get("taskB") is not None else []
+        add_tasks = [offer.get("taskA")] if offer.get("taskA") is not None else []
+
+        return self._estimate_route_distance_change(route, remove_tasks, add_tasks, dep_x, dep_y)
+
+    def _estimate_route_distance_change(
+        self,
+        route: list[Task],
+        remove_tasks: list[Task],
+        add_tasks: list[Task],
+        dep_x: float,
+        dep_y: float,
+    ) -> float:
+        original_route = list(route or [])
+        distance_before = self._route_distance(original_route, dep_x, dep_y)
+
+        modified_route = list(original_route)
+        for task in remove_tasks:
+            if task in modified_route:
+                modified_route.remove(task)
+
+        for task in add_tasks:
+            index, _ = self._best_insertion_point(modified_route, task, dep_x, dep_y)
+            modified_route.insert(index, task)
+
+        distance_after = self._route_distance(modified_route, dep_x, dep_y)
+        return distance_after - distance_before
+
+    def _route_distance(self, route: list[Task], dep_x: float, dep_y: float) -> float:
+        if not route:
+            return 0.0
+        depot = Task(0, dep_x, dep_y, 0, 0, 0, 0)
+        total = 0.0
+        prev = depot
+        for task in route:
+            total += euclidean_distance(prev, task)
+            prev = task
+        total += euclidean_distance(prev, depot)
+        return total
+
+    def _best_insertion_point(self, route: list[Task], task: Task, dep_x: float, dep_y: float) -> tuple[int, float]:
+        if task is None:
+            return len(route), 0.0
+        depot = Task(0, dep_x, dep_y, 0, 0, 0, 0)
+        best_delta = None
+        best_index = len(route)
+        for idx in range(len(route) + 1):
+            prev = route[idx - 1] if idx > 0 else depot
+            next_task = route[idx] if idx < len(route) else depot
+            delta = (
+                euclidean_distance(prev, task)
+                + euclidean_distance(task, next_task)
+                - euclidean_distance(prev, next_task)
+            )
+            if best_delta is None or delta < best_delta:
+                best_delta = delta
+                best_index = idx
+        return best_index, best_delta if best_delta is not None else 0.0
+
     def _check_offer_feasibility(self, offer: dict[str, Task | None]) -> tuple[bool, Optional[str], Optional[str]]:
         partner = getattr(self, "partner_negotiator", None)
         if partner is None:
@@ -383,28 +403,58 @@ class VehicleNegotiator(SAONegotiator):
         delta_total=None,
     ):
         ok, reason_self, reason_partner = self._check_offer_feasibility(offer)
-        if ok:
+
+        current_step = self.n_steps if isinstance(self.n_steps, (int, float)) and self.n_steps else 1
+        board_max = getattr(self.bulletin_board, "max_steps", None) if self.bulletin_board else None
+        if board_max is None or board_max <= 0:
+            board_max = max(current_step, 1)
+        tau_self = self._lin_threshold(current_step, board_max, 0.5, 2.0)
+        tau_total = self._lin_threshold(current_step, board_max, -0.5, 0.0)
+        slack_threshold = self._lin_threshold(current_step, board_max, 0.0, 5.0)
+
+        self_delta = delta_cost if delta_cost is not None else self._estimate_self_cost_change(offer)
+        slack_delta = delta_slack if delta_slack is not None else self._estimate_slack_change(offer)
+        other_delta = delta_cost_other if delta_cost_other is not None else self._estimate_partner_delta_cost(offer)
+        total_delta = delta_total if delta_total is not None else (None if other_delta is None else self_delta + other_delta)
+
+        if not ok:
+            rejection_reason = reason_self or reason_partner or "infeasible"
+            return self._finalize_response(
+                offer,
+                ResponseType.REJECT_OFFER,
+                delta_cost=self_delta,
+                delta_slack=slack_delta,
+                delta_cost_other=other_delta,
+                delta_total=total_delta,
+                feasible=False,
+                reject_reason=rejection_reason,
+                feasibility_reason=rejection_reason,
+            )
+
+        accepts_self = self_delta <= tau_self
+        accepts_total = total_delta is None or total_delta <= tau_total
+        accepts_slack = slack_delta >= -slack_threshold
+
+        if accepts_self and accepts_total and accepts_slack:
             return self._finalize_response(
                 offer,
                 ResponseType.ACCEPT_OFFER,
-                delta_cost=delta_cost,
-                delta_slack=delta_slack,
-                delta_cost_other=delta_cost_other,
-                delta_total=delta_total,
+                delta_cost=self_delta,
+                delta_slack=slack_delta,
+                delta_cost_other=other_delta,
+                delta_total=total_delta,
                 feasible=True,
             )
 
-        rejection_reason = reason_self or reason_partner or "insertion_fail"
         return self._finalize_response(
             offer,
             ResponseType.REJECT_OFFER,
-            delta_cost=delta_cost,
-            delta_slack=delta_slack,
-            delta_cost_other=delta_cost_other,
-            delta_total=delta_total,
-            feasible=False,
-            reject_reason=rejection_reason,
-            feasibility_reason=rejection_reason,
+            delta_cost=self_delta,
+            delta_slack=slack_delta,
+            delta_cost_other=other_delta,
+            delta_total=total_delta,
+            feasible=True,
+            reject_reason="threshold",
         )
 
     def _format_feasibility_state(self, feasible_flag, reason):
