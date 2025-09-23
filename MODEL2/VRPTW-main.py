@@ -20,6 +20,7 @@ from VRPTW_functions import *
 from initialsolution import *
 from rl_route_planner import build_default_planner
 from utils.nego_log import open_csv_logger
+from vrptw.feasibility import feasible_both_sides, format_feasibility_entry
 
 ENABLE_RL_ROUTING = True
 RL_TRAINING_EPISODES = 200
@@ -29,39 +30,39 @@ RL_MODEL_PATH = os.path.join(RL_MODEL_DIR, "dqn_route_planner.pt")
 
 def classify_contract_failure(agent, task):
     if task is None:
-        return "未知"
+        return "unknown"
     try:
         if agent.current_weight + getattr(task, "weight", 0) > agent.max_weight:
-            return "容量"
+            return "capacity"
         if hasattr(agent, "check_task") and callable(agent.check_task):
             if not agent.check_task(task):
-                return "時間窓"
+                return "time_window"
     except Exception:
-        return "未知"
-    return "不可挿入"
+        return "unknown"
+    return "insertion_fail"
 
 
 def determine_contract_failure_reason(taskA, taskB, remove_a_ok, remove_b_ok, add_a_ok, add_b_ok, agentA, agentB):
     if not remove_a_ok:
-        return "未知"
+        return "unknown"
     if taskB is not None and not remove_b_ok:
-        return "未知"
+        return "unknown"
     if taskB is None:
         if not add_b_ok:
             return classify_contract_failure(agentB, taskA)
-        return "未知"
+        return "unknown"
     if not add_a_ok:
         return classify_contract_failure(agentA, taskB)
     if not add_b_ok:
         return classify_contract_failure(agentB, taskA)
-    return "未知"
+    return "unknown"
 # from initial_ver2 import *
 # from initial_ver2 import *
 run_num = 0
 tasks = []  # タスクを保存するためのリスト
 vehicles = []
 no_runs=[]
-N=200
+N=50
 
 #時間に関する掲示板
 b_board = pd.DataFrame({
@@ -245,6 +246,8 @@ for negotiate_steps in range(MMM):
         negB=neg.vehicleB.make_neg_agent(step=negotiate_steps + 1, negotiation_id=neg.id, offer_log_path=offer_log_path)
         negA.negotiation_partner_id = neg.vehicleB.id
         negB.negotiation_partner_id = neg.vehicleA.id
+        negA.partner_negotiator = negB
+        negB.partner_negotiator = negA
         negA.max_weight = neg.vehicleA.max_weight
         negB.max_weight = neg.vehicleB.max_weight
         negB.current_weight = neg.vehicleB.current_weight
@@ -324,27 +327,45 @@ for negotiate_steps in range(MMM):
             A_weiht = AgentA.current_weight
             B_weiht = AgentB.current_weight
 
+            feasibility_ok, reason_a, reason_b = feasible_both_sides(
+                routeA,
+                routeB,
+                remove_from_a=[taskA] if taskA else [],
+                add_to_a=[taskB] if taskB else [],
+                remove_from_b=[taskB] if taskB else [],
+                add_to_b=[taskA] if taskA else [],
+                capacity_a=AgentA.max_weight,
+                capacity_b=AgentB.max_weight,
+                current_load_a=AgentA.current_weight,
+                current_load_b=AgentB.current_weight,
+                depot_a=Task(0, AgentA.dep_x, AgentA.dep_y, 0, 0, 0, 0),
+                depot_b=Task(0, AgentB.dep_x, AgentB.dep_y, 0, 0, 0, 0),
+                travel_time_fn=euclidean_distance,
+            )
+
             remove_a_ok = False
             remove_b_ok = False
             add_a_ok = False
             add_b_ok = False
             exchange_successful = False
-            if taskB is None:
-                remove_a_ok = AgentA.pop(taskA)
-                if remove_a_ok:
-                    add_b_ok = AgentB.add(taskA)
-                exchange_successful = remove_a_ok and add_b_ok
-            else:
-                remove_a_ok = AgentA.pop(taskA)
-                if remove_a_ok:
-                    remove_b_ok = AgentB.pop(taskB)
-                if remove_a_ok and remove_b_ok:
-                    add_a_ok = AgentA.add(taskB)
-                    if add_a_ok:
-                        add_b_ok = AgentB.add(taskA)
-                exchange_successful = remove_a_ok and remove_b_ok and add_a_ok and add_b_ok
+            reject_reason = reason_a or reason_b
 
-            reject_reason = None
+            if feasibility_ok:
+                if taskB is None:
+                    remove_a_ok = AgentA.pop(taskA)
+                    if remove_a_ok:
+                        add_b_ok = AgentB.add(taskA)
+                    exchange_successful = remove_a_ok and add_b_ok
+                else:
+                    remove_a_ok = AgentA.pop(taskA)
+                    if remove_a_ok:
+                        remove_b_ok = AgentB.pop(taskB)
+                    if remove_a_ok and remove_b_ok:
+                        add_a_ok = AgentA.add(taskB)
+                        if add_a_ok:
+                            add_b_ok = AgentB.add(taskA)
+                    exchange_successful = remove_a_ok and remove_b_ok and add_a_ok and add_b_ok
+
             if not exchange_successful:
                 AgentA.tasks = []
                 AgentB.tasks = []
@@ -352,16 +373,17 @@ for negotiate_steps in range(MMM):
                 AgentB.tasks = routeB
                 AgentA.current_weight = A_weiht
                 AgentB.current_weight = B_weiht
-                reject_reason = determine_contract_failure_reason(
-                    taskA,
-                    taskB,
-                    remove_a_ok,
-                    remove_b_ok,
-                    add_a_ok,
-                    add_b_ok,
-                    AgentA,
-                    AgentB,
-                )
+                if reject_reason is None:
+                    reject_reason = determine_contract_failure_reason(
+                        taskA,
+                        taskB,
+                        remove_a_ok,
+                        remove_b_ok,
+                        add_a_ok,
+                        add_b_ok,
+                        AgentA,
+                        AgentB,
+                    )
             else:
                 AgentA.exchange_flag = 1
                 AgentB.exchange_flag = 1
@@ -392,7 +414,7 @@ for negotiate_steps in range(MMM):
                             "feasible_at_response": None,
                             "decision": "ACCEPT" if exchange_successful else "REJECT",
                             "reject_reason": reject_reason,
-                            "feasible_at_contract": exchange_successful,
+                            "feasible_at_contract": format_feasibility_entry(exchange_successful, reject_reason),
                             "contract_applied": exchange_successful,
                             "timestamp": datetime.now().isoformat(),
                             "negotiation_id": getattr(sig, "negotiation_id", None),
