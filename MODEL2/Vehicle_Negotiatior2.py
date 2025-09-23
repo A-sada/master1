@@ -507,6 +507,7 @@ class VehicleNegotiator(SAONegotiator):
                         "reject_reason": reject_reason,
                         "feasible_at_contract": feasible_at_contract,
                         "contract_applied": contract_applied,
+                        "safety_net_applied": 0,
                         "timestamp": datetime.now().isoformat(),
                         "negotiation_id": getattr(self, "negotiation_id", None),
                     }

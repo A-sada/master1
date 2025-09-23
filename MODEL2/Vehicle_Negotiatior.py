@@ -613,6 +613,7 @@ class VehicleNegotiator(SAONegotiator):
                         "reject_reason": reject_reason,
                         "feasible_at_contract": feasible_at_contract,
                         "contract_applied": contract_applied,
+                        "safety_net_applied": 0,
                         "sim_reason": sim_reason,
                         "accept_prob": accept_prob,
                         "timestamp": datetime.now().isoformat(),

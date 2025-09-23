@@ -1,4 +1,5 @@
 MULTI_TASK_TRADE = True
+SAFE_TRADE_ON_ZERO = False
 
 RL_PLANNER = {
     "enable_two_stage_negotiation": True,

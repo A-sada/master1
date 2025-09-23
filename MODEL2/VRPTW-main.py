@@ -18,7 +18,8 @@ from balletin_are_search import create_time_zones
 from fun_for_test import route_check,check_arriva_list
 from VRPTW_functions import *
 from negotiation.offer import Offer
-from negotiation.bundle_ops import apply_swap_atomic
+from negotiation.bundle_ops import apply_swap_atomic, simulate_swap
+from negotiation.bundle_generation import generate_swap_bundles
 import config
 from initialsolution import *
 from rl_route_planner import build_default_planner
@@ -34,6 +35,182 @@ def _normalize_bundle(value, *, side: str) -> tuple:
     if isinstance(value, (list, tuple, set)):
         return tuple(item for item in value if item is not None)
     return (value,)
+
+
+def _bundle_ids(tasks):
+    return "[" + ",".join(str(getattr(t, "id", t)) for t in tasks) + "]" if tasks else "[]"
+
+
+def _make_depot(vehicle):
+    return Task(0, vehicle.dep_x, vehicle.dep_y, 0, 0, 0, 0)
+
+
+def _route_distance(route, depot):
+    prev = depot
+    total = 0.0
+    for task in route:
+        total += euclidean_distance(prev, task)
+        prev = task
+    total += euclidean_distance(prev, depot)
+    return total
+
+
+def _evaluate_safety_net_candidates(vehicles):
+    best_candidate = None
+    for idx, vehicle_a in enumerate(vehicles):
+        depot_a = _make_depot(vehicle_a)
+        base_distance_a = _route_distance(vehicle_a.tasks, depot_a)
+        for vehicle_b in vehicles[idx + 1 :]:
+            depot_b = _make_depot(vehicle_b)
+            base_distance_b = _route_distance(vehicle_b.tasks, depot_b)
+            bundles = generate_swap_bundles(
+                vehicle_a.tasks,
+                vehicle_b.tasks,
+                base_meta={"origin": "safety_net", "vehicle_a": vehicle_a.id, "vehicle_b": vehicle_b.id},
+            )
+            if not bundles:
+                continue
+            for offer in bundles:
+                if not offer.bundle_A and not offer.bundle_B:
+                    continue
+
+                feasible_flag, reason_a, reason_b = feasible_both_sides(
+                    list(vehicle_a.tasks),
+                    list(vehicle_b.tasks),
+                    remove_from_a=offer.bundle_A,
+                    add_to_a=offer.bundle_B,
+                    remove_from_b=offer.bundle_B,
+                    add_to_b=offer.bundle_A,
+                    capacity_a=vehicle_a.max_weight,
+                    capacity_b=vehicle_b.max_weight,
+                    current_load_a=vehicle_a.current_weight,
+                    current_load_b=vehicle_b.current_weight,
+                    depot_a=depot_a,
+                    depot_b=depot_b,
+                    travel_time_fn=euclidean_distance,
+                )
+                if not feasible_flag:
+                    continue
+
+                simulated_a, simulated_b, sim_reason = simulate_swap(
+                    list(vehicle_a.tasks),
+                    list(vehicle_b.tasks),
+                    offer,
+                    euclidean_distance,
+                    depot_a,
+                    depot_b,
+                )
+                if sim_reason != "ok" or simulated_a is None or simulated_b is None:
+                    continue
+
+                distance_a = _route_distance(simulated_a, depot_a)
+                distance_b = _route_distance(simulated_b, depot_b)
+                delta_a = distance_a - base_distance_a
+                delta_b = distance_b - base_distance_b
+                delta_total = delta_a + delta_b
+
+                if delta_total >= 0:
+                    continue
+
+                if best_candidate is None or delta_total < best_candidate[0]:
+                    best_candidate = (
+                        delta_total,
+                        delta_a,
+                        delta_b,
+                        vehicle_a,
+                        vehicle_b,
+                        offer,
+                        depot_a,
+                        depot_b,
+                    )
+    return best_candidate
+
+
+def _apply_safety_net_trade(vehicles, episode_idx, exchange_log_path):
+    candidate = _evaluate_safety_net_candidates(vehicles)
+    if candidate is None:
+        return False
+
+    delta_total, delta_a, delta_b, vehicle_a, vehicle_b, offer, depot_a, depot_b = candidate
+    exchange_successful, apply_reason = apply_swap_atomic(
+        vehicle_a,
+        vehicle_b,
+        offer,
+        euclidean_distance,
+        depot_a,
+        depot_b,
+    )
+    if not exchange_successful:
+        try:
+            with open_csv_logger("logs/negotiation.csv") as writer:
+                writer.writerow(
+                    {
+                        "episode": episode_idx,
+                        "round": None,
+                        "proposer": getattr(vehicle_a, "id", None),
+                        "responder": getattr(vehicle_b, "id", None),
+                        "offer_type": "safety_net",
+                        "bundle_A": _bundle_ids(offer.bundle_A),
+                        "bundle_B": _bundle_ids(offer.bundle_B),
+                        "delta_cost_self": delta_a,
+                        "delta_cost_other_est": delta_b,
+                        "delta_total": delta_total,
+                        "delta_slack_self": None,
+                        "feasible_at_response": None,
+                        "decision": "REJECT",
+                        "reject_reason": apply_reason or "contract_apply_failed",
+                        "feasible_at_contract": format_feasibility_entry(False, apply_reason),
+                        "contract_applied": False,
+                        "safety_net_applied": 0,
+                        "timestamp": datetime.now().isoformat(),
+                        "negotiation_id": None,
+                    }
+                )
+        except Exception:
+            pass
+        return False
+
+    vehicle_a.exchange_flag = 1
+    vehicle_b.exchange_flag = 1
+
+    try:
+        with open(exchange_log_path, 'a') as exchange_log_file:
+            action = "safety_net"
+            exchange_log_file.write(
+                f"{datetime.now().isoformat()},{episode_idx},{vehicle_a.id},{vehicle_b.id},{action},{_bundle_ids(offer.bundle_A)},{_bundle_ids(offer.bundle_B)},{vehicle_a.current_weight},{vehicle_b.current_weight}\n"
+            )
+    except Exception:
+        pass
+
+    try:
+        with open_csv_logger("logs/negotiation.csv") as writer:
+            writer.writerow(
+                {
+                    "episode": episode_idx,
+                    "round": None,
+                    "proposer": getattr(vehicle_a, "id", None),
+                    "responder": getattr(vehicle_b, "id", None),
+                    "offer_type": "safety_net",
+                    "bundle_A": _bundle_ids(offer.bundle_A),
+                    "bundle_B": _bundle_ids(offer.bundle_B),
+                    "delta_cost_self": delta_a,
+                    "delta_cost_other_est": delta_b,
+                    "delta_total": delta_total,
+                    "delta_slack_self": None,
+                    "feasible_at_response": None,
+                    "decision": "ACCEPT",
+                    "reject_reason": None,
+                    "feasible_at_contract": format_feasibility_entry(True, None),
+                    "contract_applied": True,
+                    "safety_net_applied": 1,
+                    "timestamp": datetime.now().isoformat(),
+                    "negotiation_id": None,
+                }
+            )
+    except Exception:
+        pass
+
+    return True
 
 ENABLE_RL_ROUTING = True
 RL_TRAINING_EPISODES = 200
@@ -322,10 +499,9 @@ for negotiate_steps in range(MMM):
     sorted_signed = sorted(signed, key=lambda x: x.cost)
     signed = []
     signed = [x.agre for x in sorted_signed]    
-    def _bundle_ids(tasks):
-        return "[" + ",".join(str(getattr(t, "id", t)) for t in tasks) + "]" if tasks else "[]"
 
     start = time.time()
+    successful_trades = 0
     for sig in signed:
         AgentA = sig.vehicleA
         AgentB = sig.vehicleB
@@ -361,6 +537,7 @@ for negotiate_steps in range(MMM):
             if exchange_successful:
                 AgentA.exchange_flag = 1
                 AgentB.exchange_flag = 1
+                successful_trades += 1
                 with open(exchange_log_path, 'a') as exchange_log_file:
                     action = "transfer" if not offer_obj.bundle_B else "swap"
                     log_bundle_A = _bundle_ids(offer_obj.bundle_A)
@@ -389,12 +566,22 @@ for negotiate_steps in range(MMM):
                             "reject_reason": reject_reason,
                             "feasible_at_contract": format_feasibility_entry(exchange_successful, reject_reason),
                             "contract_applied": exchange_successful,
+                            "safety_net_applied": 0,
                             "timestamp": datetime.now().isoformat(),
                             "negotiation_id": getattr(sig, "negotiation_id", None),
                         }
                     )
             except Exception:
                 pass
+
+    if successful_trades == 0 and config.SAFE_TRADE_ON_ZERO:
+        applied = _apply_safety_net_trade(
+            vehicles,
+            negotiate_steps + 1,
+            exchange_log_path,
+        )
+        if applied:
+            successful_trades = 1
 
     # end = time.time()
     # time_diff = end - start

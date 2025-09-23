@@ -22,6 +22,7 @@ LOG_FIELDS = [
     "reject_reason",
     "feasible_at_contract",
     "contract_applied",
+    "safety_net_applied",
     "accept_prob",
     "sim_reason",
     "timestamp",
