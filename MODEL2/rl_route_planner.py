@@ -6,7 +6,7 @@ import os
 import random
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - torch might not be installed on all se
     optim = None
 
 from classes import Task
+from rl import features as feature_utils
 
 
 def _euclidean_xy(ax: float, ay: float, bx: float, by: float) -> float:
@@ -51,7 +52,10 @@ class VRPTWRoutingEnv:
     def __init__(self, config: PlannerConfig):
         self.config = config
         self.state_dim = 7
-        self.action_dim = 8
+        base_action_dim = 8
+        self.action_dim = base_action_dim + (
+            4 if feature_utils.ENABLE_RL_FEATURE_EXT else 0
+        )
         self._tasks: List[Task] = []
         self._remaining: List[Task] = []
         self._feasible_indices: List[int] = []
@@ -138,32 +142,75 @@ class VRPTWRoutingEnv:
 
     def _candidate_matrix(self) -> np.ndarray:
         self._feasible_indices = []
-        features: List[List[float]] = []
+
+        if not self._remaining:
+            return np.zeros((0, self.action_dim), dtype=np.float32)
+
+        tasks_lookup = {task.id: task for task in self._remaining}
+        travel_matrix = self._build_travel_matrix(tasks_lookup)
+        time_windows = {
+            task_id: (task.ready_time, task.due_date) for task_id, task in tasks_lookup.items()
+        }
+        service_times = {task_id: task.service_time for task_id, task in tasks_lookup.items()}
+        task_demand = {task_id: task.weight for task_id, task in tasks_lookup.items()}
+        routing_data = feature_utils.RoutingData(
+            tasks=tasks_lookup,
+            travel_matrix=travel_matrix,
+            time_windows=time_windows,
+            service_times=service_times,
+            task_demand=task_demand,
+            start_node=feature_utils.CURRENT_NODE_LABEL,
+            start_time=self.current_time,
+            waiting_penalty=self.config.wait_penalty,
+            late_penalty=self.config.late_penalty,
+            capacity=self.capacity,
+            remaining_capacity=self.remaining_capacity,
+            time_scale=self._time_scale,
+            distance_scale=self._distance_scale,
+            depot_coord=self.depot,
+        )
+
+        state_vec = self._state_vector()
+        features: List[np.ndarray] = []
+        route_context = [task.id for task in self.route]
+
         for idx, task in enumerate(self._remaining):
             if task.weight > self.remaining_capacity:
                 continue
-            travel_distance = _euclidean_xy(self.current_x, self.current_y, task.x_coordinate, task.y_coordinate)
+            travel_distance = travel_matrix[feature_utils.CURRENT_NODE_LABEL][task.id]
             arrival_time = self.current_time + travel_distance
             start_service = max(arrival_time, task.ready_time)
             finish_time = start_service + task.service_time
             if finish_time > task.due_date and lateness_exceeds_window(finish_time, task.due_date):
                 continue
-            slack = task.due_date - finish_time
-            span = task.due_date - task.ready_time
-            features.append([
-                task.weight / max(self.capacity, 1.0),
-                task.ready_time / self._time_scale,
-                task.due_date / self._time_scale,
-                task.service_time / self._time_scale,
-                travel_distance / self._distance_scale,
-                wait_ratio(arrival_time, task.ready_time, self._time_scale),
-                slack / max(self._time_scale, 1.0),
-                span / max(self._time_scale, 1.0),
-            ])
+            feature_vec = feature_utils.build_candidate_features(
+                state_vec,
+                route_context,
+                task.id,
+                routing_data,
+            )
+            features.append(feature_vec)
             self._feasible_indices.append(idx)
         if not features:
             return np.zeros((0, self.action_dim), dtype=np.float32)
         return np.asarray(features, dtype=np.float32)
+
+    def _build_travel_matrix(self, tasks: Dict[int, Task]) -> Dict[Any, Dict[Any, float]]:
+        """Construct a symmetric travel matrix including the current position."""
+
+        nodes: Dict[Any, Tuple[float, float]] = {
+            feature_utils.CURRENT_NODE_LABEL: (self.current_x, self.current_y)
+        }
+        for task_id, task in tasks.items():
+            nodes[task_id] = (task.x_coordinate, task.y_coordinate)
+
+        matrix: Dict[Any, Dict[Any, float]] = {}
+        for origin, (ox, oy) in nodes.items():
+            row: Dict[Any, float] = {}
+            for destination, (dx, dy) in nodes.items():
+                row[destination] = _euclidean_xy(ox, oy, dx, dy)
+            matrix[origin] = row
+        return matrix
 
     def _state_vector(self) -> np.ndarray:
         remaining = len(self._remaining)
