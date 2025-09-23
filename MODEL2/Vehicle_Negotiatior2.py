@@ -14,6 +14,8 @@ import copy
 コスト関数をスラック距離だけにする
   """  
 import random
+from datetime import datetime
+from utils.nego_log import open_csv_logger
 
 # VehicleNegotiatorクラスの定義（NegMASのSAONegotiatorの代わりに基本的なPythonクラスを使用）
 class VehicleNegotiator(SAONegotiator):
@@ -30,10 +32,18 @@ class VehicleNegotiator(SAONegotiator):
         self.flag = 0
         self.current_weight = 0
         self.max_weight = 100
+        self.negotiation_partner_id = None
         super().__init__( preferences, ufun, name, parent, owner, id, type_name, can_propose)
         #self.add_capabilities(dict(propose_for_self=True))
 
     def propose(self,state):
+        self._log_negotiation_event(
+            offer_type="propose_enter",
+            decision=None,
+            proposer=self.vehicle_id,
+            responder=self.negotiation_partner_id,
+            offer=None,
+        )
         # 提案のロジックを実装
         self.n_steps += 1
         task_a = None
@@ -59,9 +69,30 @@ class VehicleNegotiator(SAONegotiator):
             offer ={"taskA": task_a, "taskB": task_b}
         #return super().propose(offer)
         #print(offer)
+        self._log_negotiation_event(
+            offer_type="propose_return",
+            decision="PROPOSE" if offer is not None else "NO_PROPOSAL",
+            proposer=self.vehicle_id,
+            responder=self.negotiation_partner_id,
+            offer=offer,
+        )
         return offer
     
     def respond(self, state: SAOState, offer: Outcome, source: str):
+        self._log_negotiation_event(
+            offer_type="respond_enter",
+            decision=None,
+            proposer=self.negotiation_partner_id,
+            responder=self.vehicle_id,
+            offer=offer,
+        )
+        if offer is None:
+            return self._finalize_response(
+                offer,
+                ResponseType.REJECT_OFFER,
+                feasible=False,
+                reject_reason="未知",
+            )
         cost_border = 1 * (self.bulletin_board.max_steps - self.bulletin_board.n_steps) / self.bulletin_board.max_steps +0
         # 応答のロジックを実装
         if not self.initial_offer_received:
@@ -72,28 +103,77 @@ class VehicleNegotiator(SAONegotiator):
             if len(self.tasks) < 3:
                 cost=calculate_cost_saving(self.arrival_time_list,offer["taskA"],offer["taskB"],self.tasks,self.bulletin_board)
                 if task_b == None:
-                    return ResponseType.ACCEPT_OFFER
+                    return self._finalize_response(
+                        offer,
+                        ResponseType.ACCEPT_OFFER,
+                        delta_cost=cost,
+                        feasible=True,
+                    )
                 elif self.current_weight + task_b.weight > self.max_weight:
-                    return ResponseType.REJECT_OFFER
+                    return self._finalize_response(
+                        offer,
+                        ResponseType.REJECT_OFFER,
+                        delta_cost=cost,
+                        feasible=False,
+                        reject_reason="容量",
+                    )
                 elif calculate_cost_saving(self.arrival_time_list,offer["taskA"],offer["taskB"],self.tasks,self.bulletin_board) < 0:
-                    return ResponseType.ACCEPT_OFFER
+                    return self._finalize_response(
+                        offer,
+                        ResponseType.ACCEPT_OFFER,
+                        delta_cost=cost,
+                        feasible=True,
+                    )
                 else:
-                    return ResponseType.REJECT_OFFER
+                    return self._finalize_response(
+                        offer,
+                        ResponseType.REJECT_OFFER,
+                        delta_cost=cost,
+                        feasible=True,
+                        reject_reason="閾値",
+                    )
             else:
                 cost = calculate_cost_saving(self.arrival_time_list,offer["taskA"],offer["taskB"],self.tasks,self.bulletin_board)
                 if task_b == None:
-                    return ResponseType.ACCEPT_OFFER 
+                    return self._finalize_response(
+                        offer,
+                        ResponseType.ACCEPT_OFFER,
+                        delta_cost=cost,
+                        feasible=True,
+                    )
                 if task_b != None:
                     if self.current_weight + task_b.weight > self.max_weight:
-                        return ResponseType.REJECT_OFFER
+                        return self._finalize_response(
+                            offer,
+                            ResponseType.REJECT_OFFER,
+                            delta_cost=cost,
+                            feasible=False,
+                            reject_reason="容量",
+                        )
                 if cost < cost_border:
-                    return ResponseType.ACCEPT_OFFER
+                    return self._finalize_response(
+                        offer,
+                        ResponseType.ACCEPT_OFFER,
+                        delta_cost=cost,
+                        feasible=True,
+                    )
                 else:
-                    return ResponseType.REJECT_OFFER
+                    return self._finalize_response(
+                        offer,
+                        ResponseType.REJECT_OFFER,
+                        delta_cost=cost,
+                        feasible=True,
+                        reject_reason="閾値",
+                    )
                 
         else:
             #print("B")
-            return ResponseType.REJECT_OFFER
+            return self._finalize_response(
+                offer,
+                ResponseType.REJECT_OFFER,
+                feasible=False,
+                reject_reason="未知",
+            )
     
     def make_remove_list(self,taskA):
         remove_list = []
@@ -117,10 +197,107 @@ class VehicleNegotiator(SAONegotiator):
                 if i[0] in remove_list:
                     remove_list.remove(i[0])
                     rt_list.append(i[0])
-            for i in sorted_cost:
-                if i[0] not in remove_list:
-                    rt_list.append(i[0])
+        for i in sorted_cost:
+            if i[0] not in remove_list:
+                rt_list.append(i[0])
         self.remove_list = rt_list
+
+    def _task_to_label(self, task):
+        if isinstance(task, Task):
+            return task.id
+        if hasattr(task, "id"):
+            return getattr(task, "id")
+        if task is None:
+            return None
+        return str(task)
+
+    def _log_negotiation_event(
+        self,
+        *,
+        offer_type: str,
+        decision: str | None,
+        proposer: str | None,
+        responder: str | None,
+        offer: dict | None,
+        delta_cost_self=None,
+        delta_cost_other_est=None,
+        delta_total=None,
+        delta_slack_self=None,
+        feasible_at_response=None,
+        reject_reason=None,
+        feasible_at_contract=None,
+        contract_applied=None,
+    ) -> None:
+        try:
+            bundle = offer or {}
+            with open_csv_logger("logs/negotiation.csv") as writer:
+                writer.writerow(
+                    {
+                        "episode": getattr(self, "negotiation_step", None),
+                        "round": self.n_steps,
+                        "proposer": proposer,
+                        "responder": responder,
+                        "offer_type": offer_type,
+                        "bundle_A": self._task_to_label(bundle.get("taskA")) if isinstance(bundle, dict) else None,
+                        "bundle_B": self._task_to_label(bundle.get("taskB")) if isinstance(bundle, dict) else None,
+                        "delta_cost_self": delta_cost_self,
+                        "delta_cost_other_est": delta_cost_other_est,
+                        "delta_total": delta_total,
+                        "delta_slack_self": delta_slack_self,
+                        "feasible_at_response": feasible_at_response,
+                        "decision": decision,
+                        "reject_reason": reject_reason,
+                        "feasible_at_contract": feasible_at_contract,
+                        "contract_applied": contract_applied,
+                        "timestamp": datetime.now().isoformat(),
+                        "negotiation_id": getattr(self, "negotiation_id", None),
+                    }
+                )
+        except Exception:
+            pass
+
+    def _finalize_response(
+        self,
+        offer,
+        response: ResponseType,
+        *,
+        delta_cost=None,
+        feasible=None,
+        reject_reason=None,
+        delta_slack=None,
+        delta_cost_other=None,
+        delta_total=None,
+    ):
+        decision_label = None
+        feasible_flag = feasible
+        reject_reason_label = reject_reason
+        if response == ResponseType.ACCEPT_OFFER:
+            decision_label = "ACCEPT"
+            if feasible_flag is None:
+                feasible_flag = True
+            reject_reason_label = None
+        elif response == ResponseType.REJECT_OFFER:
+            decision_label = "REJECT"
+            if feasible_flag is None:
+                feasible_flag = False
+            if reject_reason_label is None:
+                reject_reason_label = "未知"
+        else:
+            decision_label = response.name
+        self._log_negotiation_event(
+            offer_type="respond_return",
+            decision=decision_label,
+            proposer=self.negotiation_partner_id,
+            responder=self.vehicle_id,
+            offer=offer,
+            delta_cost_self=delta_cost,
+            delta_cost_other_est=delta_cost_other,
+            delta_total=delta_total,
+            delta_slack_self=delta_slack,
+            feasible_at_response=feasible_flag,
+            reject_reason=reject_reason_label,
+        )
+        return response
 
 # この関数は特定の合意結果のコスト削減を計算します。
 def calculate_cost_saving(task_list,taskA,taskB,route,bulletin_board):

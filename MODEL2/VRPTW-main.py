@@ -19,11 +19,42 @@ from fun_for_test import route_check,check_arriva_list
 from VRPTW_functions import *
 from initialsolution import *
 from rl_route_planner import build_default_planner
+from utils.nego_log import open_csv_logger
 
 ENABLE_RL_ROUTING = True
 RL_TRAINING_EPISODES = 200
 RL_MODEL_DIR = os.path.join("MODEL2", "trained_models")
 RL_MODEL_PATH = os.path.join(RL_MODEL_DIR, "dqn_route_planner.pt")
+
+
+def classify_contract_failure(agent, task):
+    if task is None:
+        return "未知"
+    try:
+        if agent.current_weight + getattr(task, "weight", 0) > agent.max_weight:
+            return "容量"
+        if hasattr(agent, "check_task") and callable(agent.check_task):
+            if not agent.check_task(task):
+                return "時間窓"
+    except Exception:
+        return "未知"
+    return "不可挿入"
+
+
+def determine_contract_failure_reason(taskA, taskB, remove_a_ok, remove_b_ok, add_a_ok, add_b_ok, agentA, agentB):
+    if not remove_a_ok:
+        return "未知"
+    if taskB is not None and not remove_b_ok:
+        return "未知"
+    if taskB is None:
+        if not add_b_ok:
+            return classify_contract_failure(agentB, taskA)
+        return "未知"
+    if not add_a_ok:
+        return classify_contract_failure(agentA, taskB)
+    if not add_b_ok:
+        return classify_contract_failure(agentB, taskA)
+    return "未知"
 # from initial_ver2 import *
 # from initial_ver2 import *
 run_num = 0
@@ -212,6 +243,8 @@ for negotiate_steps in range(MMM):
         negA=neg.vehicleA.make_neg_agent(step=negotiate_steps + 1, negotiation_id=neg.id, offer_log_path=offer_log_path)
         negA.current_weight = neg.vehicleA.current_weight
         negB=neg.vehicleB.make_neg_agent(step=negotiate_steps + 1, negotiation_id=neg.id, offer_log_path=offer_log_path)
+        negA.negotiation_partner_id = neg.vehicleB.id
+        negB.negotiation_partner_id = neg.vehicleA.id
         negA.max_weight = neg.vehicleA.max_weight
         negB.max_weight = neg.vehicleB.max_weight
         negB.current_weight = neg.vehicleB.current_weight
@@ -222,7 +255,9 @@ for negotiate_steps in range(MMM):
             agreement = result.agreement
             taskA = agreement['taskA']if 'taskA' in agreement else None
             taskB = agreement['taskB']if 'taskB' in agreement else None
-            agreements.append(Agree(neg.vehicleA,neg.vehicleB,taskA,taskB))
+            agreement_obj = Agree(neg.vehicleA,neg.vehicleB,taskA,taskB)
+            agreement_obj.negotiation_id = neg.id
+            agreements.append(agreement_obj)
         neg.vehicleA.end_negotiation()
     # print(f"合意リストの長さ：{len(agreements)}")
     end = time.time()
@@ -285,16 +320,27 @@ for negotiate_steps in range(MMM):
             A_weiht = AgentA.current_weight
             B_weiht = AgentB.current_weight
 
+            remove_a_ok = False
+            remove_b_ok = False
+            add_a_ok = False
+            add_b_ok = False
             exchange_successful = False
             if taskB is None:
-                if AgentA.pop(taskA) :
-                    if AgentB.add(taskA) :
-                        exchange_successful = True
-            # 交換が成功したかどうかを追跡するためのフラグ
-            elif AgentA.pop(taskA) and AgentB.pop(taskB) :
-                if AgentA.add(taskB)  and AgentB.add(taskA) :
-                    exchange_successful = True
+                remove_a_ok = AgentA.pop(taskA)
+                if remove_a_ok:
+                    add_b_ok = AgentB.add(taskA)
+                exchange_successful = remove_a_ok and add_b_ok
+            else:
+                remove_a_ok = AgentA.pop(taskA)
+                if remove_a_ok:
+                    remove_b_ok = AgentB.pop(taskB)
+                if remove_a_ok and remove_b_ok:
+                    add_a_ok = AgentA.add(taskB)
+                    if add_a_ok:
+                        add_b_ok = AgentB.add(taskA)
+                exchange_successful = remove_a_ok and remove_b_ok and add_a_ok and add_b_ok
 
+            reject_reason = None
             if not exchange_successful:
                 AgentA.tasks = []
                 AgentB.tasks = []
@@ -302,11 +348,16 @@ for negotiate_steps in range(MMM):
                 AgentB.tasks = routeB
                 AgentA.current_weight = A_weiht
                 AgentB.current_weight = B_weiht
-                # print('交換失敗')
-                # print(taskA.id)
-                # print(taskB.id)
-                # print(AgentA.tasks)
-                # print(AgentB.tasks)
+                reject_reason = determine_contract_failure_reason(
+                    taskA,
+                    taskB,
+                    remove_a_ok,
+                    remove_b_ok,
+                    add_a_ok,
+                    add_b_ok,
+                    AgentA,
+                    AgentB,
+                )
             else:
                 AgentA.exchange_flag = 1
                 AgentB.exchange_flag = 1
@@ -318,6 +369,33 @@ for negotiate_steps in range(MMM):
                         f"{datetime.now().isoformat()},{negotiate_steps + 1},{AgentA.id},{AgentB.id},{action},{log_taskA},{log_taskB},{AgentA.current_weight},{AgentB.current_weight}\n"
                     )
                 count += 1
+
+            try:
+                with open_csv_logger("logs/negotiation.csv") as writer:
+                    writer.writerow(
+                        {
+                            "episode": negotiate_steps + 1,
+                            "round": getattr(sig, "negotiation_id", None),
+                            "proposer": AgentA.id,
+                            "responder": AgentB.id,
+                            "offer_type": "contract",
+                            "bundle_A": taskA.id if taskA else None,
+                            "bundle_B": taskB.id if taskB else None,
+                            "delta_cost_self": None,
+                            "delta_cost_other_est": None,
+                            "delta_total": None,
+                            "delta_slack_self": None,
+                            "feasible_at_response": None,
+                            "decision": "ACCEPT" if exchange_successful else "REJECT",
+                            "reject_reason": reject_reason,
+                            "feasible_at_contract": exchange_successful,
+                            "contract_applied": exchange_successful,
+                            "timestamp": datetime.now().isoformat(),
+                            "negotiation_id": getattr(sig, "negotiation_id", None),
+                        }
+                    )
+            except Exception:
+                pass
 
     # end = time.time()
     # time_diff = end - start
