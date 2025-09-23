@@ -14,10 +14,12 @@ try:  # Optional dependency
     import torch
     import torch.nn as nn
     import torch.optim as optim
+    from torch.distributions import Categorical
 except ImportError:  # pragma: no cover - torch might not be installed on all setups
     torch = None
     nn = None
     optim = None
+    Categorical = None
 
 from classes import Task
 from rl import features as feature_utils
@@ -44,6 +46,15 @@ class PlannerConfig:
     late_penalty: float = 5.0
     completion_bonus: float = 10.0
     infeasible_penalty: float = 25.0
+    trade_success_reward: float = 5.0
+    trade_failure_penalty: float = 1.0
+    distance_improvement_weight: float = 0.1
+    slack_improvement_weight: float = 0.1
+    improvement_reward_clip: float = 1.0
+    enable_two_stage_negotiation: bool = True
+    negotiate_decision_epsilon: float = 0.2
+    negotiate_value_threshold: float = 0.0
+    boltzmann_temperature: float = 1.0
 
 
 class VRPTWRoutingEnv:
@@ -71,6 +82,9 @@ class VRPTWRoutingEnv:
         self.total_reward: float = 0.0
         self.total_distance: float = 0.0
         self.total_lateness: float = 0.0
+        self._baseline_distance: Optional[float] = None
+        self._baseline_slack: Optional[float] = None
+        self._baseline_lateness: Optional[float] = None
 
     def reset(self, tasks: Sequence[Task], capacity: float, dep_x: float, dep_y: float) -> Tuple[np.ndarray, np.ndarray]:
         self._tasks = list(tasks)
@@ -84,6 +98,11 @@ class VRPTWRoutingEnv:
         self.total_reward = 0.0
         self.total_distance = 0.0
         self.total_lateness = 0.0
+        (
+            self._baseline_distance,
+            self._baseline_slack,
+            self._baseline_lateness,
+        ) = self._evaluate_route(self._tasks)
         if not self._tasks:
             self._time_scale = 1.0
             self._distance_scale = 1.0
@@ -100,14 +119,21 @@ class VRPTWRoutingEnv:
         return self._state_vector(), self._candidate_matrix()
 
     def step(self, candidate_index: int) -> Tuple[np.ndarray, np.ndarray, float, bool, Dict[str, float]]:
+        if candidate_index < 0:
+            penalty = -self.config.trade_failure_penalty if self.config.trade_failure_penalty > 0 else 0.0
+            self.total_reward += penalty
+            info = self._info_snapshot()
+            info["trade_outcome"] = 0.0
+            info["total_reward"] = self.total_reward
+            return self._state_vector(), np.zeros((0, self.action_dim), dtype=np.float32), penalty, True, info
+
         if candidate_index >= len(self._feasible_indices):
-            # Selected an infeasible action; give strong penalty and end episode
             penalty = -self.config.infeasible_penalty
             self.total_reward += penalty
-            return self._state_vector(), np.zeros((0, self.action_dim), dtype=np.float32), penalty, True, {
-                "total_distance": self.total_distance,
-                "total_lateness": self.total_lateness,
-            }
+            info = self._info_snapshot()
+            info["trade_outcome"] = 0.0
+            info["total_reward"] = self.total_reward
+            return self._state_vector(), np.zeros((0, self.action_dim), dtype=np.float32), penalty, True, info
         task_idx = self._feasible_indices[candidate_index]
         task = self._remaining.pop(task_idx)
         travel_distance = _euclidean_xy(self.current_x, self.current_y, task.x_coordinate, task.y_coordinate)
@@ -127,17 +153,48 @@ class VRPTWRoutingEnv:
         self.remaining_capacity -= task.weight
         self.route.append(task)
 
+        info = self._info_snapshot()
+        info["trade_outcome"] = math.nan
+
         if not self._remaining:
+            final_distance, final_slack, final_lateness = self._evaluate_route(self.route)
+            info.update(
+                {
+                    "final_distance": final_distance,
+                    "final_slack": final_slack,
+                    "final_lateness": final_lateness,
+                }
+            )
             reward += self.config.completion_bonus
+            baseline_distance = self._baseline_distance if self._baseline_distance is not None else final_distance
+            baseline_slack = self._baseline_slack if self._baseline_slack is not None else final_slack
+            distance_improvement = max(0.0, baseline_distance - final_distance)
+            slack_improvement = max(0.0, final_slack - baseline_slack)
+            info["distance_improvement"] = distance_improvement
+            info["slack_improvement"] = slack_improvement
+            distance_bonus = min(
+                self.config.improvement_reward_clip,
+                self.config.distance_improvement_weight * distance_improvement,
+            )
+            slack_bonus = min(
+                self.config.improvement_reward_clip,
+                self.config.slack_improvement_weight * slack_improvement,
+            )
+            shaping_reward = distance_bonus + slack_bonus
+            success_flag = distance_improvement > 0.0 or slack_improvement > 0.0
+            if success_flag:
+                shaping_reward += self.config.trade_success_reward
+                info["trade_outcome"] = 1.0
+            else:
+                shaping_reward -= self.config.trade_failure_penalty
+                info["trade_outcome"] = 0.0
+            reward += shaping_reward
 
         self.total_reward += reward
+        info["total_reward"] = self.total_reward
         next_candidates = self._candidate_matrix()
         done = len(next_candidates) == 0
         next_state = self._state_vector()
-        info = {
-            "total_distance": self.total_distance,
-            "total_lateness": self.total_lateness,
-        }
         return next_state, next_candidates, reward, done, info
 
     def _candidate_matrix(self) -> np.ndarray:
@@ -236,6 +293,36 @@ class VRPTWRoutingEnv:
     def candidate_count(self) -> int:
         return len(self._feasible_indices)
 
+    def _evaluate_route(self, route: Sequence[Task]) -> Tuple[float, float, float]:
+        if not route:
+            return 0.0, 0.0, 0.0
+        total_distance = 0.0
+        total_slack = 0.0
+        total_lateness = 0.0
+        current_x, current_y = self.depot
+        current_time = 0.0
+        for task in route:
+            travel = _euclidean_xy(current_x, current_y, task.x_coordinate, task.y_coordinate)
+            arrival = current_time + travel
+            wait = max(0.0, task.ready_time - arrival)
+            start_service = arrival + wait
+            finish_time = start_service + task.service_time
+            slack = max(0.0, task.due_date - finish_time)
+            lateness = max(0.0, finish_time - task.due_date)
+            total_distance += travel
+            total_slack += slack
+            total_lateness += lateness
+            current_x, current_y = task.x_coordinate, task.y_coordinate
+            current_time = finish_time
+        total_distance += _euclidean_xy(current_x, current_y, *self.depot)
+        return total_distance, total_slack, total_lateness
+
+    def _info_snapshot(self) -> Dict[str, float]:
+        return {
+            "total_distance": self.total_distance,
+            "total_lateness": self.total_lateness,
+        }
+
 
 def wait_ratio(arrival: float, ready: float, scale: float) -> float:
     if scale <= 0:
@@ -318,15 +405,41 @@ if torch is not None:
         ) -> Tuple[int, Optional[np.ndarray]]:
             if candidates.size == 0:
                 return -1, None
-            if exploration and random.random() < self.epsilon:
-                index = random.randrange(len(candidates))
-                return index, candidates[index]
             state_tensor = torch.from_numpy(state).float().to(self.device)
             candidates_tensor = torch.from_numpy(candidates).float().to(self.device)
             state_repeat = state_tensor.unsqueeze(0).repeat(candidates_tensor.size(0), 1)
-            q_values = self.policy_net(torch.cat([state_repeat, candidates_tensor], dim=1))
-            index = int(torch.argmax(q_values).item())
+            q_values = self.policy_net(torch.cat([state_repeat, candidates_tensor], dim=1)).detach()
+
+            if self.config.enable_two_stage_negotiation:
+                if not self._should_negotiate(q_values, exploration):
+                    return -1, None
+                index = self._boltzmann_select(q_values, exploration)
+            else:
+                if exploration and random.random() < self.epsilon:
+                    index = random.randrange(len(candidates))
+                else:
+                    index = int(torch.argmax(q_values).item())
+            if index < 0:
+                return -1, None
             return index, candidates[index]
+
+        def _should_negotiate(self, q_values: torch.Tensor, exploration: bool) -> bool:
+            if q_values.numel() == 0:
+                return False
+            max_q = float(torch.max(q_values).item())
+            if exploration and random.random() < self.config.negotiate_decision_epsilon:
+                return random.random() < 0.5
+            return max_q > self.config.negotiate_value_threshold
+
+        def _boltzmann_select(self, q_values: torch.Tensor, exploration: bool) -> int:
+            if not exploration or self.config.boltzmann_temperature <= 0 or Categorical is None:
+                return int(torch.argmax(q_values).item())
+            temperature = max(self.config.boltzmann_temperature, 1e-6)
+            scaled = q_values / temperature
+            probs = torch.softmax(scaled, dim=0)
+            if torch.isnan(probs).any() or probs.sum().item() <= 0.0:
+                return int(torch.argmax(q_values).item())
+            return int(Categorical(probs=probs).sample().item())
 
         def train_episode(
             self,
@@ -455,9 +568,17 @@ def build_default_planner(
     checkpoint_path: Optional[str] = None,
     load_if_exists: bool = True,
 ) -> Tuple[VRPTWRoutingEnv, DQNRoutePlanner]:
-    config = PlannerConfig(max_tasks=max_tasks)
-    env = VRPTWRoutingEnv(config)
-    planner = DQNRoutePlanner(env, config)
+    overrides: Dict[str, Any] = {}
+    try:  # Lazy import to keep module usable without the project config
+        from config import RL_PLANNER as _RL_PLANNER
+    except ImportError:
+        _RL_PLANNER = None
+    if isinstance(_RL_PLANNER, dict):
+        overrides = dict(_RL_PLANNER)
+        overrides.pop("max_tasks", None)
+    planner_config = PlannerConfig(max_tasks=max_tasks, **overrides)
+    env = VRPTWRoutingEnv(planner_config)
+    planner = DQNRoutePlanner(env, planner_config)
     if checkpoint_path and load_if_exists and os.path.isfile(checkpoint_path):
         try:
             planner.load(checkpoint_path)
