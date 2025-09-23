@@ -592,6 +592,8 @@ class VehicleNegotiator(SAONegotiator):
             elif isinstance(offer, dict):
                 offer_obj = self._ensure_offer(offer)
             bundle = offer_obj if offer_obj else {}
+            if accept_prob is None and isinstance(bundle, Offer):
+                accept_prob = bundle.meta.get("accept_prob")
             with open_csv_logger("logs/negotiation.csv") as writer:
                 writer.writerow(
                     {
