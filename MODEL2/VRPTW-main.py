@@ -19,10 +19,21 @@ from fun_for_test import route_check,check_arriva_list
 from VRPTW_functions import *
 from negotiation.offer import Offer
 from negotiation.bundle_ops import apply_swap_atomic
+import config
 from initialsolution import *
 from rl_route_planner import build_default_planner
 from utils.nego_log import open_csv_logger
 from vrptw.feasibility import feasible_both_sides, format_feasibility_entry
+
+
+def _normalize_bundle(value, *, side: str) -> tuple:
+    if value is None:
+        return tuple()
+    if isinstance(value, Offer):
+        return tuple(value.bundle_A if side == "A" else value.bundle_B)
+    if isinstance(value, (list, tuple, set)):
+        return tuple(item for item in value if item is not None)
+    return (value,)
 
 ENABLE_RL_ROUTING = True
 RL_TRAINING_EPISODES = 200
@@ -322,11 +333,17 @@ for negotiate_steps in range(MMM):
         taskB = sig.taskB
 
         if AgentA.exchange_flag == 0 and AgentB.exchange_flag == 0:
+            bundle_a = _normalize_bundle(taskA, side="A")
+            bundle_b = _normalize_bundle(taskB, side="B")
+            if not bundle_a and not bundle_b:
+                continue
             offer_obj = Offer(
-                bundle_A=tuple(filter(None, (taskA,))),
-                bundle_B=tuple(filter(None, (taskB,))),
+                bundle_A=bundle_a,
+                bundle_B=bundle_b,
                 meta={"negotiation_id": getattr(sig, "negotiation_id", None)},
             )
+            if not config.MULTI_TASK_TRADE and not offer_obj.is_singleton_swap:
+                continue
             depot_a = Task(0, AgentA.dep_x, AgentA.dep_y, 0, 0, 0, 0)
             depot_b = Task(0, AgentB.dep_x, AgentB.dep_y, 0, 0, 0, 0)
 

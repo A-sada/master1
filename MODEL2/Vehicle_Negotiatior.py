@@ -452,6 +452,8 @@ class VehicleNegotiator(SAONegotiator):
         delta_slack=None,
         delta_cost_other=None,
         delta_total=None,
+        sim_reason=None,
+        accept_prob=None,
     ):
         ok, reason_self, reason_partner = self._check_offer_feasibility(offer)
 
@@ -480,6 +482,8 @@ class VehicleNegotiator(SAONegotiator):
                 feasible=False,
                 reject_reason=rejection_reason,
                 feasibility_reason=rejection_reason,
+                sim_reason=sim_reason,
+                accept_prob=accept_prob,
             )
 
         accepts_self = self_delta <= tau_self
@@ -495,6 +499,8 @@ class VehicleNegotiator(SAONegotiator):
                 delta_cost_other=other_delta,
                 delta_total=total_delta,
                 feasible=True,
+                sim_reason=sim_reason,
+                accept_prob=accept_prob,
             )
 
         return self._finalize_response(
@@ -506,6 +512,8 @@ class VehicleNegotiator(SAONegotiator):
             delta_total=total_delta,
             feasible=True,
             reject_reason="threshold",
+            sim_reason=sim_reason,
+            accept_prob=accept_prob,
         )
 
     def _format_feasibility_state(self, feasible_flag, reason):
@@ -574,6 +582,8 @@ class VehicleNegotiator(SAONegotiator):
         reject_reason=None,
         feasible_at_contract=None,
         contract_applied=None,
+        sim_reason=None,
+        accept_prob=None,
     ) -> None:
         try:
             offer_obj = None
@@ -601,6 +611,8 @@ class VehicleNegotiator(SAONegotiator):
                         "reject_reason": reject_reason,
                         "feasible_at_contract": feasible_at_contract,
                         "contract_applied": contract_applied,
+                        "sim_reason": sim_reason,
+                        "accept_prob": accept_prob,
                         "timestamp": datetime.now().isoformat(),
                         "negotiation_id": getattr(self, "negotiation_id", None),
                     }
@@ -620,6 +632,8 @@ class VehicleNegotiator(SAONegotiator):
         delta_cost_other=None,
         delta_total=None,
         feasibility_reason=None,
+        sim_reason=None,
+        accept_prob=None,
     ):
         decision_label = None
         feasible_flag = feasible
@@ -652,6 +666,8 @@ class VehicleNegotiator(SAONegotiator):
             delta_slack_self=delta_slack,
             feasible_at_response=self._format_feasibility_state(feasible_flag, reason_for_feasible),
             reject_reason=reject_reason_label,
+            sim_reason=sim_reason,
+            accept_prob=accept_prob,
         )
         return response
 

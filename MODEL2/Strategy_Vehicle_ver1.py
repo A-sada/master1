@@ -9,6 +9,7 @@ from balletin_are_search import calculate_dynamic_area
 from VRPTW_functions import find_time_zone,find_vehicles_in_neighboring_areas,find_vehicle_by_id, earliest_start_time_list, latest_start_time_list, euclidean_distance
 from classes import *
 import copy
+import config
 
  
 
@@ -149,6 +150,9 @@ class Vehicle(Vehicle_BASE):
         signed = []
 
         for agreements in list:
+            offer_view = self._agreement_to_offer(agreements)
+            if not config.MULTI_TASK_TRADE and not offer_view.is_singleton_swap:
+                continue
             task = agreements.taskA if agreements.taskA in self.tasks else None
             if task == None:
                 task = agreements.taskB if agreements.taskB in self.tasks else None

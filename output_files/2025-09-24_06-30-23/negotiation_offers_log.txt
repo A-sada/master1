@@ -1,0 +1,2 @@
+timestamp,step,negotiation_id,vehicle_id,role,proposal_round,taskA,taskB
+2025-09-24T06:30:32.467234,1,0,1,vehicleA,1,83,None

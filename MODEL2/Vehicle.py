@@ -1,4 +1,4 @@
-from classes import Task,Offer,Nego,Balletin
+from classes import Task, Offer as LegacyOffer, Nego, Balletin
 # 車両（エージェント）クラス
 import pandas as pd
 from negmas import AspirationNegotiator, ResponseType,SAONegotiator
@@ -11,7 +11,8 @@ import math
 from balletin_are_search import most_stayed_area_dynamic,update_stay_areas
 import random
 from Vehicle_Negotiatior import VehicleNegotiator
-from negotiation.offer import Offer
+from negotiation.offer import Offer as SwapOffer
+import config
 class Vehicle_BASE:
     def __init__(self, id, max_weight,dep_x, dep_y):
         super().__init__()
@@ -109,7 +110,7 @@ class Vehicle_BASE:
     def offer_on_negotiation(self,run_cars,offer_id):
         #list_return = copy.deepcopy(self.offer_nego_list)
         #list_return =[]
-        ofe=Offer(offer_id,self.id,run_cars[0].id,self.tasks[0])
+        ofe = LegacyOffer(offer_id, self.id, run_cars[0].id, self.tasks[0])
         offer_id += 1
         self.offer_nego_list.append(ofe)
         #list_return = copy.deepcopy(self.offer_nego_list)
@@ -172,6 +173,9 @@ class Vehicle_BASE:
                 partner = contract.vehicleB
             else:
                 partner = contract.vehicleA
+            offer_view = self._agreement_to_offer(contract)
+            if not config.MULTI_TASK_TRADE and not offer_view.is_singleton_swap:
+                continue
             if self.sign_contract(partner,contract.taskA,contract.taskB):
                 signed.append(contract)
 
@@ -258,6 +262,29 @@ class Vehicle_BASE:
             return True
         else:
             return False
+
+    @staticmethod
+    def _agreement_to_offer(agreement) -> SwapOffer:
+        if isinstance(agreement, SwapOffer):
+            return agreement
+
+        def _to_bundle(value):
+            if value is None:
+                return tuple()
+            if isinstance(value, SwapOffer):
+                # Defensive: allow callers to pass offers directly in task fields.
+                return tuple(item for item in value.bundle_A)
+            if isinstance(value, (list, tuple, set)):
+                return tuple(item for item in value if item is not None)
+            return (value,)
+
+        bundle_a = _to_bundle(getattr(agreement, "taskA", None))
+        bundle_b = _to_bundle(getattr(agreement, "taskB", None))
+        if isinstance(getattr(agreement, "taskA", None), SwapOffer):
+            bundle_a = getattr(agreement.taskA, "bundle_A", tuple())
+        if isinstance(getattr(agreement, "taskB", None), SwapOffer):
+            bundle_b = getattr(agreement.taskB, "bundle_B", tuple())
+        return SwapOffer(bundle_A=bundle_a, bundle_B=bundle_b, meta={})
     
     #掲示板の更新
     def bulletin_update(self,X,T,zones,n):
