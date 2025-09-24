@@ -85,8 +85,20 @@ class VRPTWRoutingEnv:
         self._baseline_distance: Optional[float] = None
         self._baseline_slack: Optional[float] = None
         self._baseline_lateness: Optional[float] = None
+        self._scenario_id: Optional[str] = None
 
     def reset(self, tasks: Sequence[Task], capacity: float, dep_x: float, dep_y: float) -> Tuple[np.ndarray, np.ndarray]:
+        scenario_ids = {
+            getattr(task, "scenario_id")
+            for task in tasks
+            if hasattr(task, "scenario_id")
+        }
+        if len(scenario_ids) > 1:
+            raise ValueError(
+                "VRPTW environment received tasks from multiple scenarios within a single route."
+            )
+        self._scenario_id = next(iter(scenario_ids)) if scenario_ids else None
+
         self._tasks = list(tasks)
         self._remaining = list(tasks)
         self.capacity = capacity

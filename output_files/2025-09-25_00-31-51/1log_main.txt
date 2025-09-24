@@ -1,0 +1,8 @@
+steps 0 CVN 130 CRT 155138 n_neg 0.
+steps 1 CVN 130 CRT 155138 n_neg 0.
+steps 2 CVN 130 CRT 155138 n_neg 0.
+steps 3 CVN 130 CRT 155138 n_neg 0.
+steps 4 CVN 130 CRT 155138 n_neg 0.
+steps 5 CVN 130 CRT 155138 n_neg 0.
+steps 6 CVN 130 CRT 155138 n_neg 0.
+steps 7 CVN 130 CRT 155138 n_neg 0.

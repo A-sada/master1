@@ -296,7 +296,7 @@ offer_log_path = os.path.join(directory_name, "negotiation_offers_log.txt")
 with open(offer_log_path, 'w') as offer_log_file:
     offer_log_file.write("timestamp,step,negotiation_id,vehicle_id,role,proposal_round,taskA,taskB\n")
 ll=[]
-ll=read_task("r101.txt",tasks)
+ll=read_task("R1_2_9.TXT",tasks)
 max_xy = ll[0]
 max_time = ll[1]
 #n = (int)(max_xy /25)
